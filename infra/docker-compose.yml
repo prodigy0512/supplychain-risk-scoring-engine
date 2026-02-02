@@ -1,0 +1,84 @@
+version: "3.9"
+services:
+  zookeeper:
+    image: confluentinc/cp-zookeeper:7.6.0
+    environment:
+      ZOOKEEPER_CLIENT_PORT: 2181
+      ZOOKEEPER_TICK_TIME: 2000
+    ports: ["2181:2181"]
+
+  kafka:
+    image: confluentinc/cp-kafka:7.6.0
+    depends_on: [zookeeper]
+    environment:
+      KAFKA_BROKER_ID: 1
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports: ["9092:9092"]
+
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.10.2
+    command: >
+      mlflow server
+      --host 0.0.0.0
+      --port 5001
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --default-artifact-root /mlflow/artifacts
+    volumes:
+      - mlflow:/mlflow
+    ports: ["5001:5001"]
+
+  trainer:
+    build:
+      context: ..
+      dockerfile: apps/trainer/Dockerfile
+    env_file: ../.env.example
+    volumes:
+      - ../:/app
+      - models:/models
+    depends_on: [mlflow]
+    command: ["python", "apps/trainer/train.py"]
+
+  producer:
+    build:
+      context: ..
+      dockerfile: apps/producer/Dockerfile
+    env_file: ../.env.example
+    depends_on: [kafka]
+    command: ["python", "apps/producer/main.py"]
+
+  feature_builder:
+    build:
+      context: ..
+      dockerfile: apps/feature_builder/Dockerfile
+    env_file: ../.env.example
+    depends_on: [kafka]
+    command: ["python", "apps/feature_builder/main.py"]
+
+  scorer:
+    build:
+      context: ..
+      dockerfile: apps/scorer/Dockerfile
+    env_file: ../.env.example
+    volumes:
+      - models:/models
+      - /tmp:/tmp
+    depends_on: [kafka, trainer, feature_builder]
+    command: ["python", "apps/scorer/main.py"]
+
+  dashboard:
+    build:
+      context: ..
+      dockerfile: apps/dashboard/Dockerfile
+    env_file: ../.env.example
+    depends_on: [kafka, scorer]
+    ports: ["8501:8501"]
+    command: ["streamlit", "run", "apps/dashboard/app.py", "--server.port=8501", "--server.address=0.0.0.0"]
+
+volumes:
+  mlflow:
+  models:
